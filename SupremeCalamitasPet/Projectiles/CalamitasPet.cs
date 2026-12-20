@@ -27,8 +27,7 @@ namespace SupremeCalamitasPet.Projectiles
 	//
 	// ai[0]: 0 = walking on the ground, 1 = flying, 2 = just landed (walking
 	// while the flight effects fade out over LandingFadeTicks)
-	// ai[1]: airborne ticks on the ground / effect fade-in ticks while flying /
-	// effect fade-out ticks while landing (context-dependent, see FlightFxAlpha)
+	// ai[1]: continuous 0..1 flight blend; localAI[1] counts airborne ground ticks
 	// ai[2]: facing (-1 left, 1 right)
 	public class CalamitasPet : ModProjectile
 	{
@@ -40,8 +39,8 @@ namespace SupremeCalamitasPet.Projectiles
 		private const int GroundH = 40;
 		private const int FlyW = 44;          // Supreme Calamitas boss hitbox
 		private const int FlyH = 44;
-		private const float FxFadeInTicks = 10f;    // flight effects fade in over this many ticks after take-off
-		private const float LandingFadeTicks = 16f; // ...and fade out over this many ticks after landing
+		private const float FxFadeInTicks = 18f;    // flight effects fade in over this many ticks after take-off
+		private const float LandingFadeTicks = 20f; // ...and fade out over this many ticks after landing
 
 		private static Asset<Texture2D> BossTex;
 		private static Asset<Texture2D> WitchTex;
@@ -50,6 +49,7 @@ namespace SupremeCalamitasPet.Projectiles
 		{
 			Main.projFrames[Type] = 1; // default texture is one boss frame; full animation happens in PreDraw
 			Main.projPet[Type] = true;
+			ProjectileID.Sets.TrailCacheLength[Type] = 13;
 			ProjectileID.Sets.TrailingMode[Type] = 1; // record oldPos for flight afterimages
 			if (!Main.dedServ)
 			{
@@ -75,16 +75,18 @@ namespace SupremeCalamitasPet.Projectiles
 		private bool Landing => Projectile.ai[0] == 2f;
 		private int Facing => (int)Projectile.ai[2] < 0 ? -1 : 1;
 
-		// 0..1 strength for the flight effects: ramps up after take-off (ai[1]
-		// counts up in Fly) and counts down after landing (ai[1] counts down
-		// from LandingFadeTicks in the landing state).
-		private float FlightFxAlpha()
+		// Keep the phase continuous even when landing is interrupted.
+		private float FlightFxAlpha() => MathHelper.SmoothStep(0f, 1f, Projectile.ai[1]);
+
+		private void FacePlayer(Player player)
 		{
-			if (Flying)
-				return MathHelper.Clamp(Projectile.ai[1] / FxFadeInTicks, 0f, 1f);
-			if (Landing)
-				return MathHelper.Clamp(Projectile.ai[1] / LandingFadeTicks, 0f, 1f);
-			return 0f;
+			// The hover offset switches sides when the player turns. It is a
+			// steering destination, NOT the point the pet should look at.
+			float dx = player.Center.X - Projectile.Center.X;
+			if (Math.Abs(dx) > 8f)
+				SetFacing(dx);
+			else if (Projectile.ai[2] == 0f)
+				SetFacing(player.direction);
 		}
 
 		private void SetFacing(float dirX)
@@ -120,7 +122,7 @@ namespace SupremeCalamitasPet.Projectiles
 			if (tx < 0 || tx >= Main.maxTilesX || ty < 0 || ty >= Main.maxTilesY)
 				return false;
 			Tile tile = Main.tile[tx, ty];
-			return tile != null && tile.LiquidAmount > 32;
+			return tile.LiquidAmount > 32;
 		}
 
 		// Is the player standing on solid ground (not jumping, flying, swimming, riding a flying mount...)?
@@ -150,7 +152,7 @@ namespace SupremeCalamitasPet.Projectiles
 			for (int ty = startTy; ty <= endTy; ty++)
 			{
 				Tile tile = Main.tile[tx, ty];
-				if (tile == null || !tile.HasTile)
+				if (!tile.HasTile || tile.IsActuated)
 					continue;
 				int type = tile.TileType;
 				if (Main.tileSolid[type] && !Main.tileSolidTop[type])
@@ -185,51 +187,17 @@ namespace SupremeCalamitasPet.Projectiles
 
 			if (!Flying)
 			{
-				// Take off: too far behind, in water, over a pit, player has been airborne
-				// a little while, or the player is standing more than 3 tiles above the
-				// ground under the pet (a wall/platform she cannot walk up).
-				bool wantFly;
-				if (Landing)
-				{
-					// Just touched down: count the effect fade-out down, then
-					// settle into plain walking. Only the instant take-off
-					// conditions apply here (no airborne counter), so a jump
-					// right as she lands does not cancel the transition.
-					Projectile.ai[1] -= 1f;
-					if (Projectile.owner == Main.myPlayer)
-					{
-						Projectile.netUpdate = true;
-						if (!Main.dedServ)
-						{
-							float a = MathHelper.Clamp(Projectile.ai[1] / LandingFadeTicks, 0f, 1f);
-							Lighting.AddLight(Projectile.Center, 0.5f * a, 0.12f * a, 0.07f * a);
-						}
-					}
-					if (Projectile.ai[1] <= 0f)
-						Projectile.ai[0] = 0f;
-					wantFly = distToPlayer > 340f || inWater || !hasGround || player.gravDir != 1f;
-				}
-				else if (distToPlayer > 340f || inWater || !hasGround || player.gravDir != 1f)
-				{
-					wantFly = true;
-					Projectile.ai[1] = 0f;
-				}
-				else if (!playerGrounded)
-				{
-					Projectile.ai[1] += 1f;
-					wantFly = Projectile.ai[1] > 10f;
-				}
-				else
-				{
-					Projectile.ai[1] = 0f;
-					wantFly = player.Bottom.Y < groundTopY - 52f;
-				}
-
+				Projectile.localAI[1] = playerGrounded ? 0f : Projectile.localAI[1] + 1f;
+				bool wantFly = distToPlayer > 340f || inWater || !hasGround || player.gravDir != 1f
+					|| Projectile.localAI[1] > 10f || (playerGrounded && player.Bottom.Y < groundTopY - 52f);
 				if (wantFly)
 				{
 					Projectile.ai[0] = 1f;
-					Projectile.ai[1] = 0f; // restart the flight-effect fade-in
+					Projectile.localAI[1] = 0f;
+					Projectile.localAI[0] = 0f;
+					Vector2 feet = Projectile.Bottom;
 					Projectile.Resize(FlyW, FlyH);
+					Projectile.Bottom = feet;
 					Projectile.velocity.Y = Math.Min(Projectile.velocity.Y, -1f);
 					SpawnEmberPuff(8);
 					if (Projectile.owner == Main.myPlayer)
@@ -237,12 +205,20 @@ namespace SupremeCalamitasPet.Projectiles
 				}
 				else
 				{
+					if (Landing)
+					{
+						Projectile.ai[1] = Math.Max(0f, Projectile.ai[1] - 1f / LandingFadeTicks);
+						if (Projectile.ai[1] <= 0f)
+							Projectile.ai[0] = 0f;
+					}
 					WalkOnGround(player, groundTopY);
+					UpdateEffects();
 					return;
 				}
 			}
 
 			Fly(player, playerGrounded, inWater, hasGround, groundTopY, distToPlayer);
+			UpdateEffects();
 		}
 
 		private void WalkOnGround(Player player, float groundTopY)
@@ -270,19 +246,13 @@ namespace SupremeCalamitasPet.Projectiles
 			// transition, where the fading afterimages still need it.
 			if (!Landing)
 				Projectile.localAI[0] = 0f;
-			// Facing follows actual movement first: when the player reverses,
-			// the follow spot jumps to the other side and she crosses over —
-			// snapping to player.direction in the deadzone during that crossing
-			// made her face backwards while moving. Only when she is (nearly)
-			// still near the spot does she face the way the player faces.
-			if (Math.Abs(Projectile.velocity.X) > 0.8f)
+			// Ignore the tiny braking drift when settling at the follow spot.
+			if (Math.Abs(Projectile.velocity.X) > 0.4f)
 				SetFacing(Projectile.velocity.X);
-			else if (dx > 24f)
-				SetFacing(1f);
-			else if (dx < -24f)
-				SetFacing(-1f);
+			else if (Math.Abs(dx) > 8f)
+				SetFacing(dx);
 			else
-				SetFacing(player.direction);
+				FacePlayer(player);
 		}
 
 		private void Fly(Player player, bool playerGrounded, bool inWater, bool hasGround, float groundTopY, float distToPlayer)
@@ -290,18 +260,13 @@ namespace SupremeCalamitasPet.Projectiles
 			if (Projectile.width != FlyW || Projectile.height != FlyH)
 				Projectile.Resize(FlyW, FlyH);
 
-			// Fade the flight effects in after take-off.
-			if (Projectile.ai[1] < FxFadeInTicks)
-			{
-				Projectile.ai[1] += 1f;
-				if (Projectile.owner == Main.myPlayer)
-					Projectile.netUpdate = true;
-			}
+			Projectile.ai[1] = Math.Min(1f, Projectile.ai[1] + 1f / FxFadeInTicks);
+			FacePlayer(player);
 
 			// Land when the player is on foot on roughly the same level and there is
 			// walkable ground under her; otherwise hover beside/above the player.
 			bool canLand = playerGrounded && !inWater && hasGround && player.gravDir == 1f && distToPlayer < 300f
-				&& Math.Abs(player.Bottom.Y - groundTopY) < 60f;
+				&& Math.Abs(player.Bottom.Y - groundTopY) <= 52f;
 			Vector2 target;
 			if (canLand)
 			{
@@ -320,6 +285,8 @@ namespace SupremeCalamitasPet.Projectiles
 			{
 				Projectile.Center = player.Center + new Vector2(-player.direction * 60f, -70f);
 				Projectile.velocity = Vector2.Zero;
+				Projectile.localAI[0] = 0f;
+				FacePlayer(player);
 				if (Projectile.owner == Main.myPlayer)
 					Projectile.netUpdate = true;
 				return;
@@ -332,37 +299,11 @@ namespace SupremeCalamitasPet.Projectiles
 			Projectile.velocity = Vector2.Lerp(Projectile.velocity, desired, d < 20f ? 0.08f : 0.18f);
 
 			Projectile.localAI[0] += 1f; // ticks spent flying (gates afterimages)
-			// Facing hysteresis: only turn when the target is well to one side.
-			// Near the hover spot her steering velocity oscillates across any
-			// small threshold, which used to flip her facing every few ticks
-			// forever while standing still. Inside the deadzone she simply
-			// keeps her current facing; it still turns promptly when the
-			// player turns around (the target jumps ~120px to the other side).
-			if (toTarget.X > 45f)
-				SetFacing(1f);
-			else if (toTarget.X < -45f)
-				SetFacing(-1f);
 
-			// Fight-style float dressing: red light + embers drifting off her robe.
-			if (!Main.dedServ && Projectile.owner == Main.myPlayer)
+			if (canLand && Math.Abs(Projectile.Bottom.Y - groundTopY) < 3f && Math.Abs(toTarget.X) < 24f && Math.Abs(Projectile.velocity.Y) < 2.5f)
 			{
-				Lighting.AddLight(Projectile.Center, 0.5f, 0.12f, 0.07f);
-				if (Main.GameUpdateCount % 4 == 0)
-				{
-					Vector2 emberPos = Projectile.Bottom + new Vector2(Main.rand.NextFloat(-16f, 16f), Main.rand.NextFloat(-6f, 2f));
-					Dust ember = Dust.NewDustDirect(emberPos, 2, 2, DustID.Torch,
-						-Projectile.velocity.X * 0.06f + Main.rand.NextFloat(-0.4f, 0.4f),
-						Main.rand.NextFloat(0.2f, 0.9f), 0, new Color(255, 130, 50), Main.rand.NextFloat(0.8f, 1.4f));
-					ember.noGravity = true;
-				}
-			}
-
-			if (canLand && Math.Abs(Projectile.Bottom.Y - groundTopY) < 10f && Math.Abs(toTarget.X) < 24f && Math.Abs(Projectile.velocity.Y) < 2.5f)
-			{
-				// Land into the transition state: Witch form at once, but the
-				// flight effects fade out over LandingFadeTicks (see AI).
+				// Keep the current phase, including on a short hop.
 				Projectile.ai[0] = 2f;
-				Projectile.ai[1] = LandingFadeTicks;
 				Projectile.Resize(GroundW, GroundH);
 				Projectile.position.Y = groundTopY - Projectile.height;
 				Projectile.velocity.Y = 0f;
@@ -370,6 +311,21 @@ namespace SupremeCalamitasPet.Projectiles
 				SpawnEmberPuff(6);
 				if (Projectile.owner == Main.myPlayer)
 					Projectile.netUpdate = true;
+			}
+		}
+
+		private void UpdateEffects()
+		{
+			float amount = FlightFxAlpha();
+			if (Main.dedServ || amount <= 0f)
+				return;
+			Lighting.AddLight(Projectile.Center, 0.5f * amount, 0.12f * amount, 0.07f * amount);
+			if (Main.GameUpdateCount % 4 == 0 && Main.rand.NextFloat() < amount)
+			{
+				Vector2 pos = Projectile.Bottom + new Vector2(Main.rand.NextFloat(-16f, 16f), -4f);
+				Dust ember = Dust.NewDustDirect(pos, 2, 2, DustID.Torch, -Projectile.velocity.X * 0.06f,
+					Main.rand.NextFloat(-0.6f, 0.6f), 0, new Color(255, 130, 50), 0.6f + 0.6f * amount);
+				ember.noGravity = true;
 			}
 		}
 
@@ -386,32 +342,33 @@ namespace SupremeCalamitasPet.Projectiles
 		private void DrawFlightEffects(Texture2D texture, Rectangle frame, Vector2 origin, Vector2 drawPos, SpriteEffects effects, float alphaScale)
 		{
 			// Soft bloom behind the sprite.
-			Main.spriteBatch.Draw(texture, drawPos, frame, new Color(255, 70, 40, (int)(26 * alphaScale)), 0f, origin, 1.35f, effects, 0f);
+			Main.spriteBatch.Draw(texture, drawPos, frame, new Color(255, 70, 40, 80) * (0.24f * alphaScale), 0f, origin, 1.35f, effects, 0f);
 
 			// Flame aura: 7 copies slowly orbiting at a slight scale-up.
-			Color auraColor = new Color(255, 60, 35, (int)(55 * alphaScale));
+			Color auraColor = new Color(255, 60, 35, 100) * (0.16f * alphaScale);
 			float auraRadius = MathHelper.Lerp(3f, 4.25f, (float)Math.Cos(Main.GlobalTimeWrappedHourly * 4f) * 0.5f + 0.5f);
 			for (int i = 0; i < 7; i++)
 			{
 				Vector2 offset = (MathHelper.TwoPi * i / 7f + Main.GlobalTimeWrappedHourly * 4f).ToRotationVector2() * auraRadius;
-				Main.spriteBatch.Draw(texture, drawPos + offset, frame, auraColor, 0f, origin, 1.05f, effects, 0f);
+				Main.spriteBatch.Draw(texture, drawPos + offset * alphaScale, frame, auraColor, 0f, origin, 1.05f, effects, 0f);
 			}
 
 			// Afterimages at recent positions, only once she has been airborne a
 			// little while (so every recorded slot is a flight position) and is
 			// actually moving.
-			if (Projectile.localAI[0] > 14f && Projectile.velocity.Length() > 2.5f)
+			float trail = MathHelper.SmoothStep(0f, 1f, (Projectile.velocity.Length() - 1.5f) / 4f);
+			if (trail > 0f)
 			{
-				Vector2 bob = new Vector2(0f, MathF.Sin((int)Main.GameUpdateCount * 0.09f) * 3f);
+				Vector2 bob = new Vector2(0f, MathF.Sin(Main.GlobalTimeWrappedHourly * 5.4f) * 3f * alphaScale);
 				for (int idx = 3; idx <= 12; idx += 3)
 				{
-					if (idx >= Projectile.oldPos.Length)
+					if (idx >= Projectile.oldPos.Length || idx >= Projectile.localAI[0])
 						break;
 					Vector2 old = Projectile.oldPos[idx];
 					if (old == Vector2.Zero)
 						continue;
 					Vector2 ghostPos = old + new Vector2(Projectile.width, Projectile.height) / 2f - Main.screenPosition + bob;
-					float a = (16f - idx) / 16f * 0.32f * alphaScale;
+					float a = (16f - idx) / 16f * 0.32f * alphaScale * trail;
 					Color ghostColor = Color.Lerp(Color.White, new Color(255, 90, 50), 0.5f) * a;
 					Main.spriteBatch.Draw(texture, ghostPos, frame, ghostColor, 0f, origin, 1f, effects, 0f);
 				}
@@ -420,64 +377,27 @@ namespace SupremeCalamitasPet.Projectiles
 
 		public override bool PreDraw(ref Color lightColor)
 		{
-			Texture2D texture;
-			Rectangle frame;
-			Vector2 origin;
-			Vector2 drawPos = Projectile.Center - Main.screenPosition;
-			SpriteEffects effects;
-			Rectangle bossFrame;
-			SpriteEffects bossEffects;
-			int tick = (int)Main.GameUpdateCount;
-
-			if (Flying)
-			{
-				texture = BossTex.Value;
-				bool fast = Projectile.velocity.Y < -1.5f || Projectile.velocity.Length() > 8f;
-				frame = GetBossFrame(fast, tick);
-				bossFrame = frame;
-				origin = new Vector2(BossCell / 2f, BossCell / 2f);
-				drawPos += new Vector2(0f, MathF.Sin(tick * 0.09f) * 3f); // gentle hover bob
-				// Boss sheet is drawn unflipped facing right (Calamity flips it
-				// horizontally when she faces left).
-				effects = Facing < 0 ? SpriteEffects.FlipHorizontally : SpriteEffects.None;
-				bossEffects = effects;
-			}
-			else
-			{
-				texture = WitchTex.Value;
-				int frameIndex;
-				if (Math.Abs(Projectile.velocity.X) > 0.4f)
-				{
-					// Witch walk cycle: frames 2-15 (Calamity's FindFrame bounds),
-					// stepping faster the faster she walks.
-					int stepTicks = Math.Abs(Projectile.velocity.X) > 4f ? 4 : 7;
-					frameIndex = 2 + (tick / stepTicks) % 14;
-				}
-				else
-				{
-					// Idle frame 0, with the NPC's occasional frame-20 blink.
-					frameIndex = tick % 300 < 8 ? 20 : 0;
-				}
-				frame = new Rectangle(0, frameIndex * WitchHeight, WitchWidth, WitchHeight);
-				origin = new Vector2(WitchWidth / 2f, WitchHeight / 2f);
-				drawPos += new Vector2(0f, -2f); // the Witch NPC's gfxOffY
-				// In-game verified: the Witch form faces opposite to the boss
-				// form for the same Facing value, so the ground flip is inverted
-				// relative to flight (flip when facing right). Do not "align"
-				// this with the boss rule — that makes walking face backwards.
-				effects = Facing > 0 ? SpriteEffects.FlipHorizontally : SpriteEffects.None;
-				// Boss frame/effects kept for the landing fade-out: while she
-				// walks in Witch form, the flight effects still draw the boss
-				// sprite (with the boss flip convention) until they fade away.
-				bossFrame = GetBossFrame(Projectile.velocity.Length() > 8f, tick);
-				bossEffects = Facing < 0 ? SpriteEffects.FlipHorizontally : SpriteEffects.None;
-			}
-
-			drawPos = new Vector2((int)drawPos.X, (int)drawPos.Y); // snap to pixels, like vanilla NPCs
-			float fxAlpha = FlightFxAlpha();
-			if (fxAlpha > 0.01f)
-				DrawFlightEffects(BossTex.Value, bossFrame, new Vector2(BossCell / 2f, BossCell / 2f), drawPos, bossEffects, fxAlpha);
-			Main.spriteBatch.Draw(texture, drawPos, frame, lightColor, 0f, origin, 1f, effects, 0f);
+			int tick = (int)(Main.GameUpdateCount % 12600);
+			float mix = FlightFxAlpha();
+			float speed = Math.Abs(Projectile.velocity.X);
+			int walk = speed > 0.4f ? 2 + (tick / (speed > 4f ? 4 : 7)) % 14 : (tick % 300 < 8 ? 20 : 0);
+			Rectangle witch = new Rectangle(0, walk * WitchHeight, WitchWidth, WitchHeight);
+			Rectangle boss = GetBossFrame(Projectile.velocity.Y < -1.5f || Projectile.velocity.Length() > 8f, tick);
+			// Native sheets look in opposite directions. Align both at their
+			// visible feet (row 47) so resizing the hitbox cannot pop the sprite.
+			SpriteEffects wf = Facing > 0 ? SpriteEffects.FlipHorizontally : SpriteEffects.None;
+			SpriteEffects bf = Facing < 0 ? SpriteEffects.FlipHorizontally : SpriteEffects.None;
+			Vector2 feet = Projectile.Bottom - Main.screenPosition;
+			feet.Y += MathHelper.Lerp(2f, -4f + MathF.Sin(Main.GlobalTimeWrappedHourly * 5.4f) * 3f, mix);
+			feet = new Vector2((int)feet.X, (int)feet.Y);
+			Vector2 bossOrigin = new Vector2(30f, 30f);
+			Vector2 bossPos = feet - new Vector2(0f, 18f);
+			if (mix > 0f)
+				DrawFlightEffects(BossTex.Value, boss, bossOrigin, bossPos, bf, mix);
+			if (mix < 1f)
+				Main.spriteBatch.Draw(WitchTex.Value, feet, witch, lightColor * (1f - mix), 0f, new Vector2(23f, 48f), 1f, wf, 0f);
+			if (mix > 0f)
+				Main.spriteBatch.Draw(BossTex.Value, bossPos, boss, lightColor * mix, 0f, bossOrigin, 1f, bf, 0f);
 			return false;
 		}
 	}
