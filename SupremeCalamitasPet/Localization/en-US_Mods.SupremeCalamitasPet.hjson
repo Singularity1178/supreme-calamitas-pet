@@ -1,0 +1,20 @@
+Items: {
+	CalamitasEgg: {
+		DisplayName: Supreme Calamitas Egg
+		Tooltip:
+			'''
+			Summons Supreme Calamitas to follow you
+			She walks beside you on foot, and takes flight when you do
+			'At full size, as she intended'
+			'''
+	}
+}
+
+Buffs: {
+	CalamitasPetBuff: {
+		DisplayName: Supreme Calamitas
+		Description: She watches over you. At full size.
+	}
+}
+
+Projectiles.CalamitasPet.DisplayName: Supreme Calamitas

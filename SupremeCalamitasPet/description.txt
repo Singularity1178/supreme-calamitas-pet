@@ -1,0 +1,17 @@
+Supreme Calamitas Pet (personal mod)
+
+Craft a Supreme Calamitas Egg at a Demon/Crimson Altar or an Ancient Manipulator
+(8 Souls of Night, 8 Souls of Flight, 10 Hellstone Bars, 1 Ectoplasm, 5 Fallen Stars)
+and she will follow you around at full size.
+
+On foot she uses her Brimstone Witch town-NPC form at its native size
+(46x48 sprite, idle + walk cycle), exactly as the NPC is drawn in game.
+Whenever she needs to fly — you take off, cross water, fall behind, or there
+is no ground to walk on — she switches to her Supreme Calamitas boss form
+at its native size (60x60 frames): the slow Upward Draft hover when drifting,
+the faster draft when climbing or hurrying to catch up.
+
+Sprites are taken from the Calamity Mod (CalamityModPublic, 1.4.4 branch):
+NPCs/SupremeCalamitas/SupremeCalamitas.png (hoodless boss sheet) and
+NPCs/TownNPCs/BrimstoneWitch.png (town NPC sheet), embedded unscaled.
+Standalone mod: Calamity itself is not required to use this pet.

@@ -1,0 +1,3 @@
+displayName = Supreme Calamitas Pet
+author = Personal mod
+version = 1.0
